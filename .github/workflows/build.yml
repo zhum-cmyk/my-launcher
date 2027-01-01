@@ -1,0 +1,77 @@
+name: Lawnchair bez interneta
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Download original Lawnchair
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: LawnchairLauncher/lawnchair
+          ref: a64f523f710d30f27eeb41d3fbc9bde0aed58879
+          persist-credentials: false
+          submodules: true
+
+      - name: Remove permissions and online news
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "quickstep/AndroidManifest-launcher.xml"
+          s = open(p, encoding="utf-8").read()
+          names = ["INTERNET", "READ_CONTACTS", "CALL_PHONE", "READ_EXTERNAL_STORAGE",
+                   "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_AUDIO",
+                   "READ_MEDIA_VISUAL_USER_SELECTED", "MANAGE_EXTERNAL_STORAGE"]
+          block = "".join(
+              f'    <uses-permission android:name="android.permission.{n}" tools:node="remove" />\n'
+              for n in names)
+          assert s.count("    <application\n") == 1
+          s = s.replace("    <application\n", block + "\n    <application\n")
+          open(p, "w", encoding="utf-8").write(s)
+
+          p = "lawnchair/res/values/config.xml"
+          s = open(p, encoding="utf-8").read()
+          for key in ("config_default_live_information_enabled",
+                      "config_default_live_information_show_announcements"):
+              s, n = re.subn(rf'(<bool name="{key}">)true(</bool>)', r"\1false\2", s)
+              assert n == 1, key
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+          git diff
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: zulu
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+
+      - name: Build APK
+        run: ./gradlew assembleLawnWithQuickstepGithubDebug
+
+      - name: Check permissions in the finished APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          aapt=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
+          mapfile -t apks < <(find build/outputs/apk -name '*.apk')
+          test "${#apks[@]}" -gt 0
+          for apk in "${apks[@]}"; do
+            "$aapt" dump permissions "$apk" > perms.txt
+            cat perms.txt | tee -a "$GITHUB_STEP_SUMMARY"
+            if grep -E "android\.permission\.(INTERNET|READ_CONTACTS|CALL_PHONE|READ_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE|READ_MEDIA_[A-Z_]+)'" perms.txt; then
+              echo "Forbidden permission found"; exit 1
+            fi
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lawnchair-bez-interneta
+          path: build/outputs/apk/**/*.apk
